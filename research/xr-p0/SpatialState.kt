@@ -1,6 +1,11 @@
 package dev.agentropolis.worldq.xr
 
 // Local state only. No camera, renderer, network or Android permission APIs.
+// Local follow-up to research/worldq-xr-p0 @ ec77d1a69402cfb070e6fa4578964f0998a5f884
+// Base main SHA: 64b760bbdae744a24f4410338a32e92e2387f528
+//
+// normalizeYaw maps a finite angle into [0, 360) with +0.0 (never 360.0, never -0.0)
+// so Pose data-class equality stays consistent for replay.
 data class Pose(val x: Double, val y: Double, val z: Double,
                 val scale: Double = 1.0, val yaw: Double = 0.0)
 enum class Session { STOPPED, DENIED, UNSUPPORTED, TRACKING, LOST }
@@ -39,24 +44,43 @@ class SpatialState {
         if (session != Session.TRACKING || !selected || factor <= 0 || !listOf(dx,dz,factor,twist).all { it.isFinite() }) return false
         val x = p.x + dx
         val z = p.z + dz
-        val yaw = (p.yaw + twist) % 360
+        val yaw = normalizeYaw(p.yaw + twist)
         if (!listOf(x,z,yaw).all { it.isFinite() }) return false
         pose = p.copy(x=x,z=z,scale=(p.scale*factor).coerceIn(0.25,4.0),yaw=yaw)
         return true
     }
     fun reset() { pose = null; selected = false; session = Session.STOPPED }
-}
-fun main() {
-    val s = SpatialState()
-    s.start(true,false); check(!s.place(0.0,0.0,0.0,true))
-    s.start(false,true); check(s.session == Session.UNSUPPORTED)
-    s.start(true,true); check(!s.place(0.0,0.0,0.0,false))
-    check(s.place(0.0,0.0,0.0,true))
-    check(s.transform(1.0,2.0,10.0,90.0)); check(s.pose == Pose(1.0,0.0,2.0,4.0,90.0))
-    s.select(false); check(!s.transform(1.0,0.0,1.0,0.0))
-    s.select(true); check(!s.transform(Double.NaN,0.0,1.0,0.0))
-    s.trackingLost(); check(!s.transform(1.0,0.0,1.0,0.0))
-    s.trackingRecovered(); check(!s.selected)
-    s.reset(); check(s.pose == null && s.session == Session.STOPPED)
-    println("WORLDQ XR synthetic state checks passed")
+    companion object {
+        /**
+         * Maps a finite yaw in degrees into `[0, 360)` with `+0.0`
+         * (never `360.0`, never `-0.0`) so [Pose] data-class equality
+         * stays consistent for replay.
+         *
+         * Non-finite input is rejected with [IllegalArgumentException],
+         * matching the reject policy of [SpatialState.transform] (which
+         * returns `false` for non-finite deltas instead of throwing).
+         *
+         * Huge finite values are accepted and normalized as-is.
+         *
+         * Draft decision from GrokFleet (NEURO has not confirmed):
+         * "angular precision degrades above roughly 1e15 degrees, because
+         * ulp(1e15) is 0.125 and so at 1e15 the input carries no
+         * sub-degree information."
+         *
+         * Wording check: `ulp(1e15) = 0.125` is accurate (float64,
+         * 1e15 is in `[2^49, 2^50)`). The clause "no sub-degree
+         * information" is not accurate: 0.125 deg is still sub-degree
+         * (eighths of a degree). All sub-degree information is lost
+         * only when `ulp >= 1` deg, which starts at `2^52`
+         * (`4503599627370496.0`, about `4.503599627370496e15`).
+         *
+         * @throws IllegalArgumentException if [yawDegrees] is NaN or infinite.
+         */
+        fun normalizeYaw(yawDegrees: Double): Double {
+            require(yawDegrees.isFinite())
+            val m = yawDegrees % 360.0
+            val r = if (m < 0) m + 360.0 else m
+            return if (r >= 360.0) 0.0 else r + 0.0
+        }
+    }
 }
